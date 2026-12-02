@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 namespace legacy169 {
 
@@ -431,6 +432,37 @@ inline CheckResult CheckSites(ReadFn read, void* user, const Site* table, size_t
 	}
 	return r;
 }
+// D2RLoader 1.4.0's D2RCore takes over the start-up function that holds the inline copy of SetScreenResolution: in its
+// image 0x7e45e..0x7ec20 is int3 padding, so the two "start-up" patches have no code to patch (the copy never runs). They
+// are left out only when their whole range is int3; any other bytes there still have to be the expected ones.
+constexpr uint64_t RvaStartUpCopy = 0x7e7b5;
+constexpr size_t StartUpCopySize = 0x2c;  // through the view width store (0x7e7d5 + 4) and the next instruction
+inline bool StartUpCopyGone(ReadFn read, void* user) {
+	uint8_t b[StartUpCopySize] = {};
+	if (!read(user, RvaStartUpCopy, b, sizeof(b))) {
+		return false;
+	}
+	for (const uint8_t x : b) {
+		if (x != 0xcc) {
+			return false;
+		}
+	}
+	return true;
+}
+inline bool IsStartUpPatch(const Patch& p) {
+	return p.rva >= RvaStartUpCopy && p.rva < RvaStartUpCopy + StartUpCopySize;
+}
+// Moves the start-up patches to the end of the table; the count of the others.
+inline size_t WithoutStartUp(PatchTable& table) {
+	size_t n = 0;
+	for (size_t i = 0; i < table.size(); ++i) {
+		if (!IsStartUpPatch(table[i])) {
+			std::swap(table[n++], table[i]);
+		}
+	}
+	return n;
+}
+
 inline CheckResult CheckAll(ReadFn read, void* user, const Patch* table = Patches.data(), size_t count = PatchCount) {
 	return CheckSites(read, user, table, count);
 }

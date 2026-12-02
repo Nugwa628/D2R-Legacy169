@@ -396,6 +396,31 @@ int main(int argc, char** argv) {
 			const CheckResult r = CheckProbes(readVec, &other);
 			Check(!r.ok && r.failed == i && !r.unreadable, "one changed byte in a called function: nothing patched, that probe named");
 		}
+		// D2RLoader 1.4.0: the start-up copy is int3 (D2RCore's start-up): its two patches are left out, the rest stay
+		std::vector<uint8_t> img14(RvaStartUpCopy + 0x100, 0x00);
+		std::memset(img14.data() + RvaStartUpCopy - 0x10, 0xcc, StartUpCopySize + 0x20);
+		Check(StartUpCopyGone(readVec, &img14), "1.4.0: the start-up copy is int3");
+		std::vector<uint8_t> img131(RvaStartUpCopy + 0x100, 0x00);
+		for (const Patch& p : Patches) {
+			if (p.rva + p.size <= img131.size()) {
+				std::memcpy(img131.data() + p.rva, p.expected, p.size);
+			}
+		}
+		Check(!StartUpCopyGone(readVec, &img131), "1.3.1: the start-up copy is there, its patches stay");
+		img14[RvaStartUpCopy + 6] = 0x20;
+		Check(!StartUpCopyGone(readVec, &img14), "one byte of other code in the range: the patches stay (and are checked)");
+		PatchTable table = Patches;
+		const size_t kept = WithoutStartUp(table);
+		size_t startUp = 0;
+		for (const Patch& p : Patches) {
+			startUp += IsStartUpPatch(p) ? 1 : 0;
+		}
+		bool restClean = true;
+		for (size_t i = 0; i < kept; ++i) {
+			restClean = restClean && !IsStartUpPatch(table[i]);
+		}
+		Check(startUp == 2 && kept == PatchCount - 2 && restClean && IsStartUpPatch(table[PatchCount - 1]) && IsStartUpPatch(table[PatchCount - 2]),
+		      "the two start-up patches move to the end, the other 34 stay");
 		std::vector<uint8_t> tiny(0x1000);
 		const CheckResult cut = CheckProbes(readVec, &tiny);
 		Check(!cut.ok && cut.unreadable && cut.failed == 0, "an image too small for the probes: nothing patched, nothing read past it");

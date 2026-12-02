@@ -53,6 +53,7 @@ volatile LONG g_profilePatches = 0;  // anchors rewritten (both of them count 2)
 int g_catcherShift = 0;               // right click catcher x this plugin set last (UI thread)
 legacy169::Layout g_layout = legacy169::Layout169;
 legacy169::PatchTable g_table = legacy169::Patches;
+size_t g_count = legacy169::PatchCount;  // the patches that go in (D2RLoader 1.4.0: without the start-up copy's two)
 
 using ProfileLoadFn = void(__fastcall*)(const char* path, int id);
 using BordersDrawFn = void(__fastcall*)(uint8_t* panel, void* a2, void* a3, void* a4);
@@ -152,9 +153,17 @@ void ChooseLayout(const legacy169::Config& config) {
 }
 
 auto Apply() -> bool {
-	const legacy169::Patch* const Table = g_table.data();
 	char line[512];
-	const legacy169::CheckResult check = legacy169::CheckAll(&ReadImage, const_cast<D2RL::PluginContext*>(g_context), Table);
+	auto* user = const_cast<D2RL::PluginContext*>(g_context);
+	g_count = legacy169::PatchCount;
+	if (legacy169::StartUpCopyGone(&ReadImage, user)) {
+		g_count = legacy169::WithoutStartUp(g_table);
+		std::snprintf(line, sizeof(line), "legacy169: the start-up copy of SetScreenResolution (0x%llx) is gone from this image (D2RCore's start-up): "
+		              "its %zu patches left out", static_cast<unsigned long long>(legacy169::RvaStartUpCopy), legacy169::PatchCount - g_count);
+		Log(line);
+	}
+	const legacy169::Patch* const Table = g_table.data();
+	const legacy169::CheckResult check = legacy169::CheckAll(&ReadImage, user, Table, g_count);
 	if (!check.ok) {
 		const legacy169::Patch& p = Table[check.failed];
 		char want[160], got[160];
@@ -176,7 +185,7 @@ auto Apply() -> bool {
 		Fail("legacy169: could not start a patch transaction; nothing patched");
 		return false;
 	}
-	for (size_t i = 0; i < legacy169::PatchCount; ++i) {
+	for (size_t i = 0; i < g_count; ++i) {
 		const legacy169::Patch& p = Table[i];
 		const D2RL::Mutations::BytePatchRequest request{
 		    .structSize = D2RL::Mutations::BytePatchRequestSize,
@@ -401,7 +410,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 		std::snprintf(g_status, sizeof(g_status), "off (4:3 screen)");
 	} else if (Apply()) {
 		const int w = Global(legacy169::RvaScreenSizeX), h = Global(legacy169::RvaScreenSizeY);
-		std::snprintf(g_status, sizeof(g_status), "on: %zu patches, %dx%d and %dx%d, compose aspect %d/%d", legacy169::PatchCount,
+		std::snprintf(g_status, sizeof(g_status), "on: %zu patches, %dx%d and %dx%d, compose aspect %d/%d", g_count,
 		              g_layout.width1, legacy169::ClassicHeight1, g_layout.width0, legacy169::ClassicHeight0, g_layout.width1,
 		              legacy169::ClassicHeight1);
 		std::snprintf(line, sizeof(line), "legacy169: %s; classic screen at load %dx%d", g_status, w, h);
