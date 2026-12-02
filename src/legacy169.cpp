@@ -370,12 +370,24 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 	InstallTestHarness(harness, sizeof(harness));
 	context->LogWarn(harness);
 #endif
-	if (!legacy169::ImageSupported(stamp)) {  // the version and build name above are information; only the image decides
-		std::snprintf(line, sizeof(line), "legacy169: this D2RLoader version is not supported yet (game image 0x%08x, the addresses are for "
-		              "image 0x%08x); nothing patched", stamp, legacy169::ExpectedImage);
+	// The version, build name and stamp above are information; the code at the called functions decides (the patches and
+	// hooks check their own bytes in Apply).
+	const legacy169::CheckResult probe =
+	    context->exeBase != 0 ? legacy169::CheckProbes(&ReadImage, const_cast<D2RL::PluginContext*>(context)) : legacy169::CheckResult{false, 0, {}, true};
+	if (!probe.ok) {
+		const legacy169::HookSite& p = legacy169::Probes[probe.failed];
+		char want[80], got[80];
+		legacy169::Hex(want, sizeof(want), p.expected, p.size);
+		legacy169::Hex(got, sizeof(got), probe.found, p.size);
+		std::snprintf(line, sizeof(line), "legacy169: this D2RLoader version is not supported yet (game image 0x%08x, the addresses were read from "
+		              "image 0x%08x): %s at 0x%llx: expected %s, found %s; nothing patched", stamp, legacy169::ExpectedImage, p.name,
+		              static_cast<unsigned long long>(p.rva), want, probe.unreadable ? "(unreadable)" : got);
 		Fail(line);
 		return true;
 	}
+	std::snprintf(line, sizeof(line), "legacy169: game image 0x%08x (%s the image the addresses were read from): the called functions match",
+	              stamp, stamp == legacy169::ExpectedImage ? "the same as" : "not");
+	Log(line);
 	char text[4096];
 	const legacy169::Config config = legacy169::ParseConfig(ReadConfigText(text, sizeof(text)) ? text : nullptr);
 	if (config.enabled) {

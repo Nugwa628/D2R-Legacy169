@@ -374,11 +374,32 @@ int main(int argc, char** argv) {
 	Check(WidenedWidth(1, 1066, 600, 1066) == 0 && WidenedWidth(0, 800, 600, 800) == 0, "already wide or mode mismatch: left alone");
 	Check(WidenedWidth(1, 800, 600, 1024) == 0 && WidenedWidth(2, 800, 600, 800) == 0, "foreign values or unknown mode: left alone");
 
-	// Image check: the image decides alone. The game's version and build name are no input, so the image installs on
-	// D2R 3.3 (build name 93847), on 3.4 (95032) and with any other or no name.
-	static_assert(ImageSupported(ExpectedImage), "the image the addresses were taken from");
-	Check(ImageSupported(0x6ab3782cU), "the D2RLoader 1.3.1 image is supported");
-	Check(!ImageSupported(0x6ab3782dU) && !ImageSupported(0x6ad81202U) && !ImageSupported(0), "another image, or none: nothing patched");
+	// Image check: the code decides, not the stamp, the game's version or the build name. The called functions' probes on
+	// an image that has them pass whatever its stamp (1.3.1's 0x6ab3782c, 1.4.0's 0x69a774a9); one changed byte fails.
+	{
+		std::vector<uint8_t> image(RvaGetResolutionMode + 0x100);
+		for (const HookSite& p : Probes) {
+			std::memcpy(image.data() + p.rva, p.expected, p.size);
+		}
+		ReadFn readVec = [](void* user, uint64_t rva, uint8_t* out, size_t size) {
+			auto* v = static_cast<std::vector<uint8_t>*>(user);
+			if (rva + size > v->size()) {
+				return false;
+			}
+			std::memcpy(out, v->data() + rva, size);
+			return true;
+		};
+		Check(CheckProbes(readVec, &image).ok, "the called functions as read: supported (no stamp in the check)");
+		for (size_t i = 0; i < ProbeCount; ++i) {
+			std::vector<uint8_t> other = image;
+			other[Probes[i].rva + Probes[i].size - 1] ^= 1;
+			const CheckResult r = CheckProbes(readVec, &other);
+			Check(!r.ok && r.failed == i && !r.unreadable, "one changed byte in a called function: nothing patched, that probe named");
+		}
+		std::vector<uint8_t> tiny(0x1000);
+		const CheckResult cut = CheckProbes(readVec, &tiny);
+		Check(!cut.ok && cut.unreadable && cut.failed == 0, "an image too small for the probes: nothing patched, nothing read past it");
+	}
 
 	// Config.
 	{

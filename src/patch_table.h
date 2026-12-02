@@ -37,9 +37,10 @@ namespace legacy169 {
 
 // The plugin is never tied to a game build or version. D2RLoader 1.3.1 carries the game program itself: the image is the
 // same on a D2R 3.3 install and on a D2R 3.4 install; only the game data and the version and build name D2RLoader reports
-// differ, and those are logged, never compared. What decides is the running code: the image the addresses were taken from
-// (its time stamp), and for every patch and hook the bytes it expects (nothing is patched when one differs).
-constexpr uint32_t ExpectedImage = 0x6ab3782cU;  // TimeDateStamp of the game image D2RLoader 1.3.1 runs
+// differ, and those are logged, never compared. What decides is the running code: for every patch and hook the bytes it
+// expects, and for the functions only called the probes below (nothing is patched when one differs). The time stamp decides
+// nothing either: D2RLoader 1.4.0 runs its own build of the same program (stamp 0x69a774a9) with these functions unchanged.
+constexpr uint32_t ExpectedImage = 0x6ab3782cU;  // TimeDateStamp of the image the addresses were read from (logged only)
 
 constexpr int ClassicHeight1 = 600;
 constexpr int ClassicWidth1 = 1066;  // 16:9: 600 * 16 / 9 = 1066.7, rounded down
@@ -465,10 +466,20 @@ inline void Hex(char* out, size_t outSize, const uint8_t* bytes, size_t size) {
 	}
 }
 
-// The gate for the addresses that are read or called without expected bytes of their own: the running image is the one
-// they were taken from. The game's version and build name are no input.
-constexpr bool ImageSupported(uint32_t imageStamp) {
-	return imageStamp == ExpectedImage;
+// The gate for the functions that are only called (no patch or hook of their own carries their bytes): each one's code as
+// the addresses were read (D2RLoader 1.3.1's image 0x6ab3782c; the same in 1.4.0's 0x69a774a9). GetResolutionMode's
+// rip-relative load and SetScreenResolution's call into it also pin the mode global. The screen-size globals
+// (RvaScreenSizeX/Y, RvaViewSizeX) are read by the patched code itself, whose expected bytes name them.
+constexpr HookSite Probes[] = {
+    {"SetScreenResolution (0x7f170) +8", RvaSetScreenResolution + 8, 12, {0xe8, 0xd3, 0x25, 0x88, 0x00, 0x3b, 0xd8, 0x74, 0x7e, 0x85, 0xdb, 0x74}},
+    {"GetResolutionMode (0x901750)", RvaGetResolutionMode, 7, {0x8b, 0x05, 0x9a, 0xde, 0xc3, 0x01, 0xc3}},
+    {"the HD / SD width getter (0x7f510)", RvaWidthGetter, 12, {0x48, 0x83, 0xec, 0x28, 0xe8, 0xf7, 0x6c, 0x7c, 0x00, 0x84, 0xc0, 0x74}},
+    {"IsHd (0x846210)", RvaIsHd, 20,
+     {0x48, 0x8b, 0x05, 0x59, 0x9f, 0xbf, 0x02, 0x48, 0x85, 0xc0, 0x74, 0x08, 0x0f, 0xb6, 0x80, 0xb9, 0x00, 0x00, 0x00, 0xc3}},
+};
+constexpr size_t ProbeCount = sizeof(Probes) / sizeof(Probes[0]);
+inline CheckResult CheckProbes(ReadFn read, void* user, const HookSite* table = Probes, size_t count = ProbeCount) {
+	return CheckSites(read, user, table, count);
 }
 
 // The config file is small: [legacy169] enabled = true|false, reset_screen = true|false, aspect = "auto"|"W:H". A key
