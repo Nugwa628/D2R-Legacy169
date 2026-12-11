@@ -1,8 +1,7 @@
-// Tests of the patch table and its expected-bytes logic (src/patch_table.h), without the game. With a D2R image dump
-// given as the first argument (or env LEGACY169_IMAGE; file offset == RVA, as D2RLoader's dump writes it) the expected
-// bytes are also checked against that image.
+// Patch table tests; the optional image argument accepts file-layout PE images or mapped dumps.
 #include "../src/patch_table.h"
 #include "../src/ui_layout.h"
+#include "pe_image.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -57,18 +56,10 @@ int CountWidth(uint32_t from, uint32_t to, const legacy169::PatchTable& table = 
 }
 
 bool LoadFile(const char* path, Image& img) {
-	FILE* f = std::fopen(path, "rb");
-	if (f == nullptr) {
-		return false;
-	}
-	std::fseek(f, 0, SEEK_END);
-	const long size = std::ftell(f);
-	std::fseek(f, 0, SEEK_SET);
-	img.bytes.resize(static_cast<size_t>(size));
-	const bool ok = std::fread(img.bytes.data(), 1, img.bytes.size(), f) == img.bytes.size();
-	std::fclose(f);
-	return ok;
+	uint32_t stamp = 0;
+	return LoadPeImage(path, img.bytes, stamp);
 }
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -454,6 +445,28 @@ int main(int argc, char** argv) {
 		if (!LoadFile(path, img)) {
 			Check(false, "image file given but unreadable");
 		} else {
+			Check(CheckProbes(&Read, &img).ok, "real image: called-function probes pass");
+			Check(!StartUpCopyGone(&Read, &img), "real image: startup code present, both startup patches retained");
+			size_t flips = 0;
+			auto flip = [&](uint64_t rva, size_t size, auto check) {
+				for (size_t i = 0; i < size; ++i) {
+					img.bytes[rva + i] ^= 1;
+					Check(!check().ok, "real image: changed byte refused");
+					img.bytes[rva + i] ^= 1;
+					++flips;
+				}
+			};
+			for (const auto& p : Patches) {
+				flip(p.rva, p.size, [&] { return CheckAll(&Read, &img); });
+			}
+			for (const auto& p : Hooks) {
+				flip(p.rva, p.size, [&] { return CheckHooks(&Read, &img); });
+			}
+			for (const auto& p : Probes) {
+				flip(p.rva, p.size, [&] { return CheckProbes(&Read, &img); });
+			}
+			std::printf("real image: %zu patch sites, %zu hooks, %zu probes, %zu single-byte flips refused\n",
+			            PatchCount, HookCount, ProbeCount, flips);
 			const CheckResult r = CheckAll(&Read, &img);
 			if (!r.ok) {
 				std::printf("image: mismatch at %s (0x%llx)\n", Patches[r.failed].name, static_cast<unsigned long long>(Patches[r.failed].rva));
